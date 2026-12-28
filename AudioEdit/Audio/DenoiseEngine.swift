@@ -64,7 +64,7 @@ enum DenoiseEngine {
 
         let total = max(reader.estimatedTotalFrames, 1)
         var pending: [[Float]] = Array(repeating: [], count: channels)
-        var dryQueue: [[Float]] = []   // 已喂入、等待对齐输出的干声帧
+        var dryQueue: [[[Float]]] = []   // 已喂入、等待对齐输出的干声帧
         var isFirstFrame = true
         var emittedFrames = 0
         var inputFrames = 0
