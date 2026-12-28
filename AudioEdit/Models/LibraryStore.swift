@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct AudioFileItem: Identifiable, Hashable {
     let url: URL
@@ -21,13 +22,31 @@ final class LibraryStore: ObservableObject {
         "mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf", "mp4", "mov", "m4v",
     ]
 
+    /// 文件选择器可选类型：public.audio 之外逐个列明常见扩展名，
+    /// 避免 FLAC 等类型在「文件」App 里被置灰点不动。
+    static var importableContentTypes: [UTType] {
+        var types: [UTType] = [.audio, .movie]
+        for ext in supportedExtensions.sorted() {
+            if let type = UTType(filenameExtension: ext),
+               !types.contains(type) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
     let folder: URL
 
-    init() {
-        let documents = FileManager.default.urls(for: .documentDirectory,
-                                                 in: .userDomainMask)[0]
-        folder = documents.appendingPathComponent("Audio Edit", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder,
+    init(folder: URL? = nil) {
+        if let folder {
+            self.folder = folder
+        } else {
+            let documents = FileManager.default.urls(for: .documentDirectory,
+                                                     in: .userDomainMask)[0]
+            self.folder = documents.appendingPathComponent("Audio Edit",
+                                                           isDirectory: true)
+        }
+        try? FileManager.default.createDirectory(at: self.folder,
                                                  withIntermediateDirectories: true)
         refresh()
     }
@@ -65,20 +84,71 @@ final class LibraryStore: ObservableObject {
     }
 
     /// 导入外部文件（文件选择器 / 其他 App「用…打开」），返回库内新文件。
+    /// 失败时 errorMessage 必有可见原因，不静默。
     @discardableResult
     func importFile(from source: URL) -> AudioFileItem? {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let destination = uniqueURL(for: source.lastPathComponent)
         do {
-            try FileManager.default.copyItem(at: source, to: destination)
+            let destination = try Self.copyImportedFile(from: source,
+                                                        toFolder: folder)
+            refresh()
+            return items.first { $0.url == destination }
+                ?? AudioFileItem(url: destination)
         } catch {
             errorMessage = "导入「\(source.lastPathComponent)」失败：\(error.localizedDescription)"
             return nil
         }
-        refresh()
-        return items.first { $0.url == destination }
-            ?? AudioFileItem(url: destination)
+    }
+
+    /// 拷贝导入文件到文件库（可后台线程调用）。
+    /// 安全作用域 + NSFileCoordinator 协调读：iCloud 未下载文件会先下载，
+    /// 其他 App 共享文件也能读到；不支持的扩展名直接抛错给用户看。
+    static func copyImportedFile(from source: URL, toFolder folder: URL) throws -> URL {
+        let ext = source.pathExtension.lowercased()
+        guard supportedExtensions.contains(ext) else {
+            throw AppError.cannotRead(source.lastPathComponent)
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        // iCloud 文件未下载时先触发下载，协调读会等它就绪。
+        if (try? source.resourceValues(forKeys: [.isUbiquitousItemKey]))?
+            .isUbiquitousItem == true {
+            try? fm.startDownloadingUbiquitousItem(at: source)
+        }
+        let destination = uniqueURL(in: folder, for: source.lastPathComponent)
+        var copyError: Error?
+        var coordError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: source,
+                                       options: .withoutChanges,
+                                       error: &coordError) { coordinated in
+            do {
+                try fm.copyItem(at: coordinated, to: destination)
+            } catch {
+                copyError = error
+            }
+        }
+        if let copyError { throw copyError }
+        if let coordError { throw coordError }
+        guard fm.fileExists(atPath: destination.path) else {
+            throw AppError.cannotWrite(source.lastPathComponent)
+        }
+        return destination
+    }
+
+    static func uniqueURL(in folder: URL, for fileName: String) -> URL {
+        let fm = FileManager.default
+        var candidate = folder.appendingPathComponent(fileName)
+        if !fm.fileExists(atPath: candidate.path) { return candidate }
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        var index = 2
+        while true {
+            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
+            candidate = folder.appendingPathComponent(name)
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            index += 1
+        }
     }
 
     /// 把处理结果（临时文件）存入库，返回库内文件。
@@ -121,17 +191,6 @@ final class LibraryStore: ObservableObject {
     }
 
     func uniqueURL(for fileName: String) -> URL {
-        let fm = FileManager.default
-        var candidate = folder.appendingPathComponent(fileName)
-        if !fm.fileExists(atPath: candidate.path) { return candidate }
-        let base = (fileName as NSString).deletingPathExtension
-        let ext = (fileName as NSString).pathExtension
-        var index = 2
-        while true {
-            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
-            candidate = folder.appendingPathComponent(name)
-            if !fm.fileExists(atPath: candidate.path) { return candidate }
-            index += 1
-        }
+        Self.uniqueURL(in: folder, for: fileName)
     }
 }

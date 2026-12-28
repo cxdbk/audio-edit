@@ -30,7 +30,7 @@ targets:
       properties:
         CFBundleDisplayName: Audio Edit
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -55,6 +55,9 @@ targets:
               - public.mpeg-4-audio
               - com.apple.m4a-audio
               - public.aiff-audio
+              - com.microsoft.waveform-audio
+              - public.aac-audio
+              - com.apple.coreaudio-format
               - org.xiph.flac
           - CFBundleTypeName: Video
             CFBundleTypeRole: Viewer
@@ -81,7 +84,7 @@ targets:
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "3"
+        CURRENT_PROJECT_VERSION: "4"
 
   AudioEditTests:
     type: bundle.unit-test
