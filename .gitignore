@@ -1,0 +1,17 @@
+# Xcode / XcodeGen 生成物
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+
+# CI 下载的模型与权重（不进 git，见 Scripts/fetch-models.sh）
+AudioEdit/Resources/Model/
+
+# 密钥与私人文件（公开仓库，绝不提交）
+*.pem
+*.key
+*.p12
+*.mobileprovision
+.env
