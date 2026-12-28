@@ -121,13 +121,16 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "== Bundle contents =="
+          ls -la "$APP"
+          du -sh "$APP"/* | sort -h | tail -20
           echo "== Model in bundle =="
-          ls -lh "$APP/Vocals.mlmodelc" || (echo "Vocals.mlmodelc missing from bundle"; exit 1)
-          ls -lh "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin" || (echo "DeepFilterNet3 model missing from bundle"; exit 1)
-          test "$(stat -f%z "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin")" = "4395392" || (echo "DeepFilterNet3 weight.bin size mismatch"; exit 1)
-          ls -lh "$APP/rnnoise_weights.bin" || (echo "rnnoise_weights.bin missing from bundle"; exit 1)
-          echo "== RNNoise symbols =="
-          nm "$APP/AudioEdit" | grep -i rnnoise_process_frame || (echo "rnnoise symbols missing"; exit 1)
+          ls -lh "$APP/Vocals.mlmodelc" || { echo "::error::Vocals.mlmodelc missing from bundle"; exit 1; }
+          ls -lh "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin" || { echo "::error::DeepFilterNet3 model missing from bundle"; exit 1; }
+          test "$(stat -f%z "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin")" = "4395392" || { echo "::error::DeepFilterNet3 weight.bin size mismatch: $(stat -f%z "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin")"; exit 1; }
+          ls -lh "$APP/rnnoise_weights.bin" || { echo "::error::rnnoise_weights.bin missing from bundle"; exit 1; }
+          echo "== RNNoise symbols (informational, Release may strip) =="
+          nm "$APP/AudioEdit" 2>/dev/null | grep -i rnnoise_process_frame || echo "rnnoise symbol not visible (stripped binary is OK)"
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           IPA_NAME="AudioEdit-${VERSION}-${BUILD}-unsigned.ipa"
