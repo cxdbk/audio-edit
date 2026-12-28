@@ -9,6 +9,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Test and build unsigned IPA
@@ -106,13 +109,18 @@ jobs:
             | tee archive.log
 
       - name: Package unsigned IPA and verify
+        id: package
         run: |
           APP=build/AudioEdit.xcarchive/Products/Applications/AudioEdit.app
           test -d "$APP"
           echo "== Info.plist =="
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          echo "Version: $VERSION ($BUILD)"
           /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
           echo "== Model in bundle =="
           ls -lh "$APP/Vocals.mlmodelc" || (echo "Vocals.mlmodelc missing from bundle"; exit 1)
           ls -lh "$APP/DeepFilterNet3.mlmodelc/weights/weight.bin" || (echo "DeepFilterNet3 model missing from bundle"; exit 1)
@@ -122,16 +130,32 @@ jobs:
           nm "$APP/AudioEdit" | grep -i rnnoise_process_frame || (echo "rnnoise symbols missing"; exit 1)
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
-          cd build && zip -qry AudioEdit-unsigned.ipa Payload && cd ..
-          ls -lh build/AudioEdit-unsigned.ipa
-          shasum -a 256 build/AudioEdit-unsigned.ipa
+          IPA_NAME="AudioEdit-${VERSION}-${BUILD}-unsigned.ipa"
+          cd build && zip -qry "$IPA_NAME" Payload && cd ..
+          ls -lh "build/$IPA_NAME"
+          shasum -a 256 "build/$IPA_NAME"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: AudioEdit-unsigned-ipa
-          path: build/AudioEdit-unsigned.ipa
+          path: build/${{ steps.package.outputs.ipa_name }}
           if-no-files-found: error
+
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.package.outputs.version }}-${{ steps.package.outputs.build }}"
+          IPA="build/${{ steps.package.outputs.ipa_name }}"
+          NOTES="Audio Edit ${{ steps.package.outputs.version }} (${{ steps.package.outputs.build }}) unsigned IPA. Minimum iOS 16.0; vocals/background separation requires iOS 18+. Self-tests (unit tests, simulator build, bundle model checks) passed in CI run ${{ github.run_number }}. Sign before installing."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber
+          else
+            gh release create "$TAG" "$IPA" --title "Audio Edit $TAG" --notes "$NOTES"
+          fi
+          gh release view "$TAG" --json url --jq .url
 
       - name: Upload screenshots
         if: always()
@@ -140,6 +164,29 @@ jobs:
           name: AudioEdit-simulator-screenshots
           path: screenshots/
           if-no-files-found: ignore
+
+      - name: Surface errors in summary
+        if: failure()
+        run: |
+          {
+            echo "## Build errors"
+            echo '```'
+            for f in test.log build-sim.log archive.log; do
+              if [ -f "$f" ]; then
+                echo "== $f =="
+                grep -E "error:|TEST FAILED|BUILD FAILED|The following build commands failed" "$f" | head -60 || true
+                tail -30 "$f"
+              fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in test.log build-sim.log archive.log; do
+            if [ -f "$f" ]; then
+              grep -E "error:" "$f" | head -40 | while IFS= read -r line; do
+                echo "::error::$line"
+              done || true
+            fi
+          done
 
       - name: Upload logs on failure
         if: failure()
