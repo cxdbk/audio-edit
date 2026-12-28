@@ -29,13 +29,17 @@ final class PlayerController: NSObject, ObservableObject {
         duration = 0
         currentTime = 0
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
             queue: .main) { [weak self] time in
             guard let self else { return }
-            self.currentTime = CMTimeGetSeconds(time)
+            // 量化到 0.05 秒再发布，避免高频 objectWillChange 拖着整页重绘发热
+            let t = (CMTimeGetSeconds(time) * 20).rounded() / 20
+            if abs(t - self.currentTime) >= 0.049 { self.currentTime = t }
             if let item = self.player?.currentItem {
                 let d = CMTimeGetSeconds(item.duration)
-                if d.isFinite, d > 0 { self.duration = d }
+                if d.isFinite, d > 0, abs(d - self.duration) > 0.01 {
+                    self.duration = d
+                }
             }
             if let end = self.endTime, self.currentTime >= end {
                 self.pause()

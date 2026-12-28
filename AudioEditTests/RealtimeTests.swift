@@ -74,4 +74,51 @@ final class RealtimeTests: XCTestCase {
             && (data[1] & 0xE0) == 0xE0
         XCTAssertTrue(isID3 || isFrameSync)
     }
+
+    // MARK: - build 7 拼接
+
+    func testAppendNoCrossfadeLength() async throws {
+        let a = try makeSineWAV(seconds: 1)
+        let b = try makeSineWAV(seconds: 2)
+        let out = try await EditEngine.append(
+            first: a, second: b, crossfadeSeconds: 0)
+        let info = try await AudioInfo.load(url: out)
+        XCTAssertEqual(info.duration, 3, accuracy: 0.05)
+        XCTAssertEqual(info.sampleRate, 48000, accuracy: 1)
+    }
+
+    func testAppendCrossfadeShortensByFade() async throws {
+        let a = try makeSineWAV(seconds: 2)
+        let b = try makeSineWAV(seconds: 2)
+        let out = try await EditEngine.append(
+            first: a, second: b, crossfadeSeconds: 1)
+        let info = try await AudioInfo.load(url: out)
+        XCTAssertEqual(info.duration, 3, accuracy: 0.05)
+    }
+
+    func testAppendCrossfadeClampedToShorter() async throws {
+        let a = try makeSineWAV(seconds: 1)
+        let b = try makeSineWAV(seconds: 3)
+        // 交叉淡化 2 秒超过较短一方 1 秒，应钳制到 1 秒：总长 1+3-1=3
+        let out = try await EditEngine.append(
+            first: a, second: b, crossfadeSeconds: 2)
+        let info = try await AudioInfo.load(url: out)
+        XCTAssertEqual(info.duration, 3, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testAdjustingDefersPreviewUntilRelease() throws {
+        let url = try makeSineWAV()
+        let item = AudioFileItem(url: url)
+        let model = EditorViewModel(item: item)
+        model.setAdjusting(true)
+        model.params.gainDB = -6
+        // 拖动中不调度渲染
+        XCTAssertFalse(model.isPreviewProcessing)
+        model.setAdjusting(false)
+        // 松手后调度（防抖中，状态为处理中）
+        XCTAssertTrue(model.isPreviewProcessing)
+        model.suspendForBackground()
+        XCTAssertFalse(model.isPreviewProcessing)
+    }
 }

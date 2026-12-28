@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 enum DocumentPickerPresenter {
     private static var retainedDelegate: PickerDelegate?
 
-    static func present(onPick: @escaping ([URL]) -> Void,
+    static func present(allowsMultiple: Bool = true,
+                        onPick: @escaping ([URL]) -> Void,
                         onCancel: @escaping () -> Void,
                         onError: @escaping (String) -> Void) {
         let store = LibraryStore.shared
@@ -20,7 +21,7 @@ enum DocumentPickerPresenter {
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: LibraryStore.importableContentTypes,
             asCopy: true)
-        picker.allowsMultipleSelection = true
+        picker.allowsMultipleSelection = allowsMultiple
         picker.shouldShowFileExtensions = true
         let delegate = PickerDelegate { urls in
             DispatchQueue.main.async { retainedDelegate = nil }

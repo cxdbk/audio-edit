@@ -107,8 +107,9 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return background {
             ZStack {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(Color.white.opacity(0.05))
+                // 不用 Material 模糊：编辑页多卡叠加时每层都要离屏模糊，
+                // 是发热大户。低透明填充+光泽描边同样清透，成本近乎为零。
+                shape.fill(Color.white.opacity(0.055))
                 // 顶部光泽：上缘微微发亮，向下迅速消失，强化"清透"而非"磨砂"
                 shape.fill(
                     LinearGradient(
@@ -120,7 +121,7 @@ extension View {
             }
             // 材质按深色渲染，避免浅色模式下发白发灰
             .environment(\.colorScheme, .dark)
-            .shadow(color: Color.black.opacity(0.28), radius: 18, x: 0, y: 10)
+            .shadow(color: Color.black.opacity(0.22), radius: 8, x: 0, y: 4)
         }
         .overlay {
             shape.strokeBorder(GlassTheme.edgeHighlight(), lineWidth: 1)
@@ -151,7 +152,6 @@ struct GlassChip: ViewModifier {
             .padding(.vertical, 5)
             .background {
                 ZStack {
-                    Capsule().fill(.ultraThinMaterial)
                     Capsule().fill(
                         selected
                             ? Color.accentColor.opacity(0.38)
@@ -221,16 +221,15 @@ private struct GlassButtonBody: View {
                             )
                         )
                     } else {
-                        Capsule().fill(.ultraThinMaterial)
                         Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.08))
                     }
                 }
                 .environment(\.colorScheme, .dark)
                 .shadow(
-                    color: prominent ? tint.opacity(0.38) : Color.black.opacity(0.24),
-                    radius: prominent ? 14 : 10,
+                    color: prominent ? tint.opacity(0.30) : Color.black.opacity(0.18),
+                    radius: prominent ? 8 : 5,
                     x: 0,
-                    y: 6
+                    y: 3
                 )
             }
             .overlay {

@@ -183,4 +183,80 @@ enum EditEngine {
                                         fadeOutFrames: fadeOut, curve: curve)
                                  }, progress: progress)
     }
+
+    /// 拼接：把 second 接到 first 末尾，可选交叉淡化（秒）。
+    /// 统一 48kHz、声道取两者最大值（上限立体声）。
+    /// 交叉淡化用等功率曲线混合 first 尾部与 second 头部，
+    /// 输出总长 = 两者之和 - 交叉淡化时长（不长于较短一方）。
+    /// 流式实现：first 只扣留尾部交叉区，其余边读边写，不整曲载入。
+    static func append(first: URL, second: URL, crossfadeSeconds: Double,
+                       progress: Progress? = nil) async throws -> URL {
+        let infoA = try await AudioInfo.load(url: first)
+        let infoB = try await AudioInfo.load(url: second)
+        let sampleRate = 48000.0
+        let channels = max(min(infoA.channels, 2), min(infoB.channels, 2))
+        let fade = max(0, min(crossfadeSeconds,
+                              min(infoA.duration, infoB.duration)))
+        let fadeFrames = Int((fade * sampleRate).rounded())
+        let output = tempURL("append")
+        let writer = try WAVWriter(url: output, sampleRate: sampleRate,
+                                   channels: channels)
+        let totalDuration = max(infoA.duration + infoB.duration - fade, 0.001)
+
+        // first：扣留尾部 fadeFrames 帧，其余直接写出
+        let readerA = try await AudioStreamReader(
+            url: first, targetSampleRate: sampleRate, targetChannels: channels)
+        var holdback: [[Float]] = Array(repeating: [], count: channels)
+        while let chunk = readerA.nextChunk(maxFrames: chunkFrames) {
+            if Task.isCancelled { throw AppError.cancelled }
+            for ch in 0..<channels { holdback[ch].append(contentsOf: chunk[ch]) }
+            let excess = holdback[0].count - fadeFrames
+            if excess > 0 {
+                var out: [[Float]] = []
+                for ch in 0..<channels {
+                    out.append(Array(holdback[ch].prefix(excess)))
+                    holdback[ch].removeFirst(excess)
+                }
+                try writer.write(out)
+            }
+            progress?(min(Double(readerA.framesRead) / sampleRate
+                          / totalDuration, 1))
+        }
+
+        // second：头部与扣留尾部交叉混合，其余直接写出
+        let readerB = try await AudioStreamReader(
+            url: second, targetSampleRate: sampleRate, targetChannels: channels)
+        var mixed = 0
+        while let chunk = readerB.nextChunk(maxFrames: chunkFrames) {
+            if Task.isCancelled { throw AppError.cancelled }
+            var out = chunk
+            if mixed < holdback[0].count {
+                let overlap = min(chunk[0].count, holdback[0].count - mixed)
+                for i in 0..<overlap {
+                    let t = Double(mixed + i) / Double(max(holdback[0].count, 1))
+                    let gainA = Float(cos(t * Double.pi / 2))
+                    let gainB = Float(sin(t * Double.pi / 2))
+                    for ch in 0..<channels {
+                        out[ch][i] = holdback[ch][mixed + i] * gainA
+                            + chunk[ch][i] * gainB
+                    }
+                }
+                mixed += overlap
+            }
+            try writer.write(out)
+            progress?(min((infoA.duration - fade
+                           + Double(readerB.framesRead) / sampleRate)
+                          / totalDuration, 1))
+        }
+        // second 比交叉区还短时，补写没混完的尾部
+        if mixed < holdback[0].count {
+            var rest: [[Float]] = []
+            for ch in 0..<channels {
+                rest.append(Array(holdback[ch].dropFirst(mixed)))
+            }
+            try writer.write(rest)
+        }
+        progress?(1)
+        return output
+    }
 }
