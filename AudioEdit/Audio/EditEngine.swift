@@ -163,4 +163,24 @@ enum EditEngine {
                                                       curve: curve)
                                  }, progress: progress)
     }
+
+    /// 实时预览渲染：音量 + 淡入淡出单遍完成。
+    static func applyEffects(input: URL, gainDB: Float,
+                             fadeInSeconds: Double, fadeOutSeconds: Double,
+                             curve: DSP.FadeCurve,
+                             progress: Progress? = nil) async throws -> URL {
+        let info = try await AudioInfo.load(url: input)
+        let total = info.estimatedFrames
+        let fadeIn = Int((fadeInSeconds * info.sampleRate).rounded())
+        let fadeOut = Int((fadeOutSeconds * info.sampleRate).rounded())
+        let factor = DSP.dbToLinear(gainDB)
+        return try await process(input: input, output: tempURL("preview"),
+                                 keep: { _ in true },
+                                 transform: { frame, s in
+                                     s * factor * DSP.fadeGain(
+                                        frame: frame, totalFrames: total,
+                                        fadeInFrames: fadeIn,
+                                        fadeOutFrames: fadeOut, curve: curve)
+                                 }, progress: progress)
+    }
 }

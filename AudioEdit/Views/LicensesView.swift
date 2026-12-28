@@ -17,6 +17,8 @@ struct LicensesView: View {
                            "tlfares/htdemucs-vocals-coreml，MIT License")
                 licenseRow("StemDSP（STFT/iSTFT）",
                            "Nikolai Tsyrenov，MIT License")
+                licenseRow("LAME 3.100（MP3 编码）",
+                           "The LAME Project，LGPL-2.1；源码 https://lame.sourceforge.io ，本 App 源码公开可重新链接")
                 licenseRow("DeepFilterNet3（强力人声降噪，如已包含）",
                            "Hendrik Schröter 等，MIT / Apache-2.0")
             }

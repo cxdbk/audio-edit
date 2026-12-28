@@ -10,7 +10,7 @@ final class PlayerController: NSObject, ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endTime: Double?
-    private(set) var loadedURL: URL?
+    @Published private(set) var loadedURL: URL?
 
     override init() {
         super.init()
@@ -19,6 +19,8 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func load(url: URL) {
+        NotificationCenter.default.removeObserver(
+            self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
         stop()
         loadedURL = url
         let item = AVPlayerItem(url: url)
@@ -65,6 +67,20 @@ final class PlayerController: NSObject, ObservableObject {
         }
         player.play()
         isPlaying = true
+    }
+
+    /// 换文件但保留播放位置与播放状态（实时预览渲染完无缝切换）。
+    func replace(url: URL) {
+        let wasPlaying = isPlaying
+        let time = currentTime
+        load(url: url)
+        currentTime = time
+        player?.seek(to: CMTime(seconds: time, preferredTimescale: 600),
+                     toleranceBefore: .zero, toleranceAfter: .zero)
+        if wasPlaying {
+            player?.play()
+            isPlaying = true
+        }
     }
 
     func pause() {

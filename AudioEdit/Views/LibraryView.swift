@@ -19,11 +19,14 @@ struct LibraryView: View {
     }
 
     private var rootContent: some View {
-        Group {
+        ZStack {
+            GlassBackground()
+            Group {
             if store.items.isEmpty {
                 emptyState
             } else {
                 list
+            }
             }
         }
         .navigationTitle("Audio Edit")
@@ -115,16 +118,14 @@ struct LibraryView: View {
                 Text("导入中…")
             }
             .padding(24)
-            .background(Color(white: 0.12))
-            .cornerRadius(16)
+            .glassCard(cornerRadius: 24)
         } else if merging {
             VStack(spacing: 12) {
                 ProgressView(value: mergeProgress).frame(width: 200)
                 Text("合并中… \(Int(mergeProgress * 100))%")
             }
             .padding(24)
-            .background(Color(white: 0.12))
-            .cornerRadius(16)
+            .glassCard(cornerRadius: 24)
         }
     }
 
@@ -139,9 +140,9 @@ struct LibraryView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
             Button("导入音频") { presentImporter() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassProminentButtonStyle())
             Button("生成测试音频") { store.makeTestAudio() }
-                .buttonStyle(.bordered)
+                .buttonStyle(GlassButtonStyle())
             Text("导入没反应时，点左上角日志图标截图。")
                 .font(.caption).foregroundColor(.secondary)
         }
@@ -170,6 +171,11 @@ struct LibraryView: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .glassCard(cornerRadius: 16)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if selectionMode {
@@ -210,7 +216,8 @@ struct LibraryView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func presentImporter() {

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LAME
 
 /// 流式写 16-bit PCM WAV。输入为每声道 [Float]（-1...1，超限自动截断）。
 final class WAVWriter {
@@ -60,7 +61,7 @@ final class WAVWriter {
 }
 
 enum Exporter {
-    /// WAV → M4A(AAC)。iOS 原生不能编码 MP3，这里不假装支持。
+    /// WAV → M4A(AAC)。
     static func exportM4A(from wavURL: URL, to outputURL: URL) async throws {
         try? FileManager.default.removeItem(at: outputURL)
         let asset = AVURLAsset(url: wavURL)
@@ -73,6 +74,57 @@ enum Exporter {
         await session.export()
         if session.status != .completed {
             throw AppError.exportFailed(session.error?.localizedDescription ?? "未知错误")
+        }
+    }
+
+    /// WAV → MP3（LAME 3.100，LGPL，见开源许可页）。
+    /// 流式分块编码，不整曲载入内存；码率 128/192/320 kbps。
+    static func exportMP3(from wavURL: URL, to outputURL: URL,
+                          bitrateKbps: Int) async throws {
+        let reader = try await AudioStreamReader(url: wavURL)
+        guard let gfp = lame_init() else {
+            throw AppError.exportFailed("MP3 编码器初始化失败")
+        }
+        defer { lame_close(gfp) }
+        lame_set_in_samplerate(gfp, Int32(reader.sampleRate))
+        lame_set_num_channels(gfp, Int32(reader.channels))
+        lame_set_brate(gfp, Int32(bitrateKbps))
+        lame_set_quality(gfp, 2)
+        guard lame_init_params(gfp) >= 0 else {
+            throw AppError.exportFailed("MP3 编码参数无效")
+        }
+        try? FileManager.default.removeItem(at: outputURL)
+        guard FileManager.default.createFile(atPath: outputURL.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: outputURL) else {
+            throw AppError.exportFailed("无法创建 MP3 文件")
+        }
+        defer { try? handle.close() }
+        let chunkFrames = 16384
+        var mp3Buffer = [UInt8](repeating: 0, count: chunkFrames * 2 + 7200)
+        while let chunk = reader.nextChunk(maxFrames: chunkFrames) {
+            if Task.isCancelled { throw AppError.cancelled }
+            let frames = chunk[0].count
+            let left = chunk[0]
+            let right = reader.channels > 1 ? chunk[1] : chunk[0]
+            let written = left.withUnsafeBufferPointer { l in
+                right.withUnsafeBufferPointer { r in
+                    mp3Buffer.withUnsafeMutableBufferPointer { out in
+                        lame_encode_buffer_ieee_float(
+                            gfp, l.baseAddress, r.baseAddress, Int32(frames),
+                            out.baseAddress, Int32(out.count))
+                    }
+                }
+            }
+            if written < 0 { throw AppError.exportFailed("MP3 编码失败") }
+            if written > 0 {
+                handle.write(Data(mp3Buffer.prefix(Int(written))))
+            }
+        }
+        let flushed = mp3Buffer.withUnsafeMutableBufferPointer { out in
+            lame_encode_flush(gfp, out.baseAddress, Int32(out.count))
+        }
+        if flushed > 0 {
+            handle.write(Data(mp3Buffer.prefix(Int(flushed))))
         }
     }
 }

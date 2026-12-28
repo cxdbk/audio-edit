@@ -6,10 +6,17 @@ options:
   developmentLanguage: zh-Hans
   createIntermediateGroups: true
 
+packages:
+  LAME:
+    url: https://github.com/BB9z/LAME-xcframework
+    exactVersion: 3.100.3
+
 targets:
   AudioEdit:
     type: application
     platform: iOS
+    dependencies:
+      - package: LAME
     sources:
       - path: AudioEdit
         excludes:
@@ -30,7 +37,7 @@ targets:
       properties:
         CFBundleDisplayName: Audio Edit
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "5"
+        CFBundleVersion: "6"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -86,7 +93,7 @@ targets:
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "5"
+        CURRENT_PROJECT_VERSION: "6"
 
   AudioEditTests:
     type: bundle.unit-test
