@@ -17,112 +17,128 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if store.items.isEmpty {
-                    emptyState
-                } else {
-                    list
+            rootContent
+        }
+    }
+
+    private var rootContent: some View {
+        Group {
+            if store.items.isEmpty {
+                emptyState
+            } else {
+                list
+            }
+        }
+        .navigationTitle("Audio Edit")
+        .navigationDestination(for: AudioFileItem.self) { item in
+            EditorView(item: item)
+        }
+        .toolbar { toolbarContent }
+        // 导入/提示/重命名分别挂在独立的背景视图上：
+        // fileImporter 与多个 alert 挂同一视图时 SwiftUI 会互相吞掉
+        // 呈现与回调，表现为选了文件没反应、失败也不提示。
+        .background { importerHost }
+        .background { noticeHost }
+        .background { renameHost }
+        .overlay { progressOverlay }
+        .onChange(of: externalOpenItem) { item in
+            if let item {
+                path = [item]
+                externalOpenItem = nil
+            }
+        }
+        .onAppear { store.refresh() }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            NavigationLink {
+                LicensesView()
+            } label: {
+                Image(systemName: "info.circle")
+            }
+            .accessibilityLabel("关于与开源许可")
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            if selectionMode {
+                Button("合并所选") { mergeSelected() }
+                    .disabled(selectedIDs.count < 2 || merging)
+                Button("完成") {
+                    selectionMode = false
+                    selectedIDs = []
+                }
+            } else {
+                Button {
+                    selectionMode = true
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                }
+                .accessibilityLabel("多选合并")
+                Button {
+                    showImporter = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("导入音频")
+            }
+        }
+    }
+
+    private var importerHost: some View {
+        Color.clear
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: LibraryStore.importableContentTypes,
+                          allowsMultipleSelection: true) { result in
+                handleImport(result)
+            }
+    }
+
+    private var noticeHost: some View {
+        Color.clear
+            .alert("提示", isPresented: Binding(
+                get: { notice != nil || store.errorMessage != nil },
+                set: { if !$0 { notice = nil; store.errorMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(notice ?? store.errorMessage ?? "")
+            }
+    }
+
+    private var renameHost: some View {
+        Color.clear
+            .alert("重命名", isPresented: Binding(
+                get: { renameTarget != nil },
+                set: { if !$0 { renameTarget = nil } })) {
+                TextField("新名称", text: $renameText)
+                Button("取消", role: .cancel) { renameTarget = nil }
+                Button("保存") {
+                    if let target = renameTarget {
+                        store.rename(target, to: renameText)
+                    }
+                    renameTarget = nil
                 }
             }
-            .navigationTitle("Audio Edit")
-            .navigationDestination(for: AudioFileItem.self) { item in
-                EditorView(item: item)
+    }
+
+    @ViewBuilder
+    private var progressOverlay: some View {
+        if importing {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("导入中…")
             }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    NavigationLink {
-                        LicensesView()
-                    } label: {
-                        Image(systemName: "info.circle")
-                    }
-                    .accessibilityLabel("关于与开源许可")
-                }
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    if selectionMode {
-                        Button("合并所选") { mergeSelected() }
-                            .disabled(selectedIDs.count < 2 || merging)
-                        Button("完成") {
-                            selectionMode = false
-                            selectedIDs = []
-                        }
-                    } else {
-                        Button {
-                            selectionMode = true
-                        } label: {
-                            Image(systemName: "checkmark.circle")
-                        }
-                        .accessibilityLabel("多选合并")
-                        Button {
-                            showImporter = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .accessibilityLabel("导入音频")
-                    }
-                }
+            .padding(24)
+            .background(Color(white: 0.12))
+            .cornerRadius(16)
+        } else if merging {
+            VStack(spacing: 12) {
+                ProgressView(value: mergeProgress).frame(width: 200)
+                Text("合并中… \(Int(mergeProgress * 100))%")
             }
-            // 导入/提示/重命名分别挂在独立的背景视图上：
-            // fileImporter 与多个 alert 挂同一视图时 SwiftUI 会互相吞掉
-            // 呈现与回调，表现为选了文件没反应、失败也不提示。
-            .background {
-                Color.clear
-                    .fileImporter(isPresented: $showImporter,
-                                  allowedContentTypes: LibraryStore.importableContentTypes,
-                                  allowsMultipleSelection: true) { result in
-                        handleImport(result)
-                    }
-            }
-            .background {
-                Color.clear
-                    .alert("提示", isPresented: Binding(
-                        get: { notice != nil || store.errorMessage != nil },
-                        set: { if !$0 { notice = nil; store.errorMessage = nil } })) {
-                        Button("好", role: .cancel) {}
-                    } message: {
-                        Text(notice ?? store.errorMessage ?? "")
-                    }
-            }
-            .background {
-                Color.clear
-                    .alert("重命名", isPresented: Binding(
-                        get: { renameTarget != nil },
-                        set: { if !$0 { renameTarget = nil } })) {
-                        TextField("新名称", text: $renameText)
-                        Button("取消", role: .cancel) { renameTarget = nil }
-                        Button("保存") {
-                            if let target = renameTarget {
-                                store.rename(target, to: renameText)
-                            }
-                            renameTarget = nil
-                        }
-                    }
-            }
-            .overlay {
-                if importing {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("导入中…")
-                    }
-                    .padding(24)
-                    .background(Color(white: 0.12))
-                    .cornerRadius(16)
-                } else if merging {
-                    VStack(spacing: 12) {
-                        ProgressView(value: mergeProgress).frame(width: 200)
-                        Text("合并中… \(Int(mergeProgress * 100))%")
-                    }
-                    .padding(24)
-                    .background(Color(white: 0.12))
-                    .cornerRadius(16)
-                }
-            }
-            .onChange(of: externalOpenItem) { item in
-                if let item {
-                    path = [item]
-                    externalOpenItem = nil
-                }
-            }
-            .onAppear { store.refresh() }
+            .padding(24)
+            .background(Color(white: 0.12))
+            .cornerRadius(16)
         }
     }
 
