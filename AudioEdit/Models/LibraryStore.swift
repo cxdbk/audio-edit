@@ -15,8 +15,19 @@ struct AudioFileItem: Identifiable, Hashable {
 /// 文件库：音频存 Documents/Audio Edit（UIFileSharingEnabled 打开，
 /// 文件 App 里可见）。导入一律拷贝进来，源文件不动。
 final class LibraryStore: ObservableObject {
+    /// 全局单例：AppDelegate / Scene 回调与 SwiftUI 界面共用同一份，
+    /// 分享导入在界面还没建好时也能接住。
+    static let shared = LibraryStore()
+
     @Published var items: [AudioFileItem] = []
     @Published var errorMessage: String?
+    /// 外部打开导入成功后要跳到的编辑页文件。
+    @Published var externalOpenItem: AudioFileItem?
+    @Published var isImporting = false
+    /// 导入诊断日志（本地文件持久化，用户可截图定位）。
+    @Published var importLog: [String] = []
+
+    private var lastExternalURL: (path: String, at: Date)?
 
     static let supportedExtensions: Set<String> = [
         "mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf", "mp4", "mov", "m4v",
@@ -48,7 +59,44 @@ final class LibraryStore: ObservableObject {
         }
         try? FileManager.default.createDirectory(at: self.folder,
                                                  withIntermediateDirectories: true)
+        loadImportLog()
         refresh()
+    }
+
+    // MARK: - 导入诊断日志
+
+    private var logFileURL: URL {
+        folder.appendingPathComponent(".import-log.txt")
+    }
+
+    private func loadImportLog() {
+        guard let text = try? String(contentsOf: logFileURL, encoding: .utf8)
+        else { return }
+        importLog = text.split(separator: "\n").map(String.init)
+    }
+
+    /// 记录一步导入过程。任何线程可调，界面更新切回主线程。
+    func log(_ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        let line = "[\(formatter.string(from: Date()))] \(message)"
+        let append = { [weak self] in
+            guard let self else { return }
+            self.importLog.append(line)
+            if self.importLog.count > 300 {
+                self.importLog.removeFirst(self.importLog.count - 300)
+            }
+            try? self.importLog.joined(separator: "\n")
+                .write(to: self.logFileURL, atomically: true, encoding: .utf8)
+        }
+        if Thread.isMainThread { append() }
+        else { DispatchQueue.main.async(execute: append) }
+    }
+
+    func clearImportLog() {
+        importLog = []
+        try? FileManager.default.removeItem(at: logFileURL)
+        log("日志已清空")
     }
 
     func refresh() {
@@ -87,16 +135,134 @@ final class LibraryStore: ObservableObject {
     /// 失败时 errorMessage 必有可见原因，不静默。
     @discardableResult
     func importFile(from source: URL) -> AudioFileItem? {
+        log("开始导入 \(source.lastPathComponent)")
         do {
             let destination = try Self.copyImportedFile(from: source,
                                                         toFolder: folder)
             refresh()
+            log("导入成功 \(destination.lastPathComponent)，库内共 \(items.count) 个")
             return items.first { $0.url == destination }
                 ?? AudioFileItem(url: destination)
         } catch {
+            log("导入失败 \(source.lastPathComponent)：\(error.localizedDescription)")
             errorMessage = "导入「\(source.lastPathComponent)」失败：\(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// 批量异步导入（文件选择器 / 分享 / Inbox 共用），全程写诊断日志。
+    /// completion 在主线程回调 (成功文件, 失败说明)。
+    func importFiles(_ urls: [URL], source: String,
+                     completion: @escaping ([AudioFileItem], [String]) -> Void) {
+        log("\(source)：收到 \(urls.count) 个文件 \(urls.map(\.lastPathComponent).joined(separator: "、"))")
+        guard !urls.isEmpty else {
+            completion([], ["没有收到文件"])
+            return
+        }
+        isImporting = true
+        let folder = self.folder
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var destinations: [URL] = []
+            var failures: [String] = []
+            for url in urls {
+                do {
+                    let destination = try Self.copyImportedFile(from: url,
+                                                                toFolder: folder)
+                    destinations.append(destination)
+                    self?.log("拷贝成功 \(url.lastPathComponent) → \(destination.lastPathComponent)")
+                } catch {
+                    failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
+                    self?.log("拷贝失败 \(url.lastPathComponent)：\(error.localizedDescription)")
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isImporting = false
+                self.refresh()
+                self.log("\(source)：完成，成功 \(destinations.count)，失败 \(failures.count)，库内共 \(self.items.count) 个")
+                if !failures.isEmpty {
+                    self.errorMessage = "导入失败：\(failures.joined(separator: "；"))"
+                }
+                let imported = destinations.map { destination in
+                    self.items.first { $0.url == destination }
+                        ?? AudioFileItem(url: destination)
+                }
+                completion(imported, failures)
+            }
+        }
+    }
+
+    /// 其他 App「用 Audio Edit 打开」/ 分享导入的统一入口。
+    /// onOpenURL 与 AppDelegate 可能重复回调同一 URL，5 秒内去重。
+    func handleExternalURL(_ url: URL, source: String) {
+        log("\(source)：收到外部打开 \(url.lastPathComponent)")
+        guard url.isFileURL else {
+            log("\(source)：不是文件 URL，忽略 \(url.absoluteString)")
+            return
+        }
+        if let last = lastExternalURL, last.path == url.path,
+           Date().timeIntervalSince(last.at) < 5 {
+            log("\(source)：与刚才重复的回调，忽略")
+            return
+        }
+        lastExternalURL = (url.path, Date())
+        importFiles([url], source: source) { [weak self] imported, _ in
+            if let item = imported.first {
+                self?.externalOpenItem = item
+            }
+        }
+    }
+
+    /// LSSupportsOpeningDocumentsInPlace=false 时，系统把分享文件
+    /// 拷贝到 Documents/Inbox。启动/回前台时扫一遍兜底导入，
+    /// 即使 openURL 回调丢了文件也不会丢。
+    func importInboxIfNeeded() {
+        let documents = FileManager.default.urls(for: .documentDirectory,
+                                                 in: .userDomainMask)[0]
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+        let urls = ((try? FileManager.default.contentsOfDirectory(
+            at: inbox, includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles])) ?? [])
+            .filter { Self.supportedExtensions.contains($0.pathExtension.lowercased()) }
+        guard !urls.isEmpty else { return }
+        log("Inbox 兜底：发现 \(urls.count) 个待导入文件")
+        importFiles(urls, source: "Inbox") { imported, _ in
+            // 入库成功后删掉 Inbox 里的系统拷贝，避免重复导入。
+            for url in urls where imported.contains(where: {
+                $0.name == url.lastPathComponent
+            }) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    /// 生成 1 秒测试音入库，验证「入库 + 列表刷新」链路本身通不通。
+    @discardableResult
+    func makeTestAudio() -> AudioFileItem? {
+        log("生成测试音频自检")
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("测试音-\(UUID().uuidString).wav")
+        do {
+            // AVAudioFile 靠析构落盘，writer 必须先出作用域再拷贝。
+            do {
+                let writer = try WAVWriter(url: temp, sampleRate: 44100,
+                                           channels: 1)
+                let frames = 44100
+                let samples = (0..<frames).map { i in
+                    Float(sin(2 * Double.pi * 440 * Double(i) / 44100) * 0.3)
+                }
+                try writer.write([samples])
+            }
+        } catch {
+            log("测试音频生成失败：\(error.localizedDescription)")
+            errorMessage = "测试音频生成失败：\(error.localizedDescription)"
+            return nil
+        }
+        let item = saveResult(from: temp, suggestedName: "测试音 440Hz.wav")
+        try? FileManager.default.removeItem(at: temp)
+        log(item != nil ? "测试音频已入库，库内共 \(items.count) 个"
+                        : "测试音频入库失败")
+        return item
     }
 
     /// 拷贝导入文件到文件库（可后台线程调用）。

@@ -30,7 +30,7 @@ targets:
       properties:
         CFBundleDisplayName: Audio Edit
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "4"
+        CFBundleVersion: "5"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -43,8 +43,10 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         # 文件 App 里可见 App 的 Documents
         UIFileSharingEnabled: true
-        # 其他 App「用 Audio Edit 打开」/分享音频时能选到本 App
-        LSSupportsOpeningDocumentsInPlace: true
+        # 其他 App「用 Audio Edit 打开」/分享音频时能选到本 App。
+        # false：系统把文件拷贝进 Documents/Inbox 再打开，
+        # 不依赖原文件位置的安全作用域，App 启动扫 Inbox 兜底导入。
+        LSSupportsOpeningDocumentsInPlace: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: Audio
             CFBundleTypeRole: Viewer
@@ -84,7 +86,7 @@ targets:
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "4"
+        CURRENT_PROJECT_VERSION: "5"
 
   AudioEditTests:
     type: bundle.unit-test

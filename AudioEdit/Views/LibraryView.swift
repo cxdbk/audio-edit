@@ -3,14 +3,11 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject var store: LibraryStore
-    @Binding var externalOpenItem: AudioFileItem?
-    @State private var showImporter = false
     @State private var selectionMode = false
     @State private var selectedIDs: Set<String> = []
     @State private var renameTarget: AudioFileItem?
     @State private var renameText = ""
     @State private var merging = false
-    @State private var importing = false
     @State private var mergeProgress: Double = 0
     @State private var notice: String?
     @State private var path: [AudioFileItem] = []
@@ -34,31 +31,56 @@ struct LibraryView: View {
             EditorView(item: item)
         }
         .toolbar { toolbarContent }
-        // 导入/提示/重命名分别挂在独立的背景视图上：
-        // fileImporter 与多个 alert 挂同一视图时 SwiftUI 会互相吞掉
-        // 呈现与回调，表现为选了文件没反应、失败也不提示。
-        .background { importerHost }
-        .background { noticeHost }
-        .background { renameHost }
-        .overlay { progressOverlay }
-        .onChange(of: externalOpenItem) { item in
-            if let item {
-                path = [item]
-                externalOpenItem = nil
+        // 提示/重命名 alert 直接挂主视图；文件选取走 UIKit
+        // UIDocumentPickerViewController，不再用 SwiftUI fileImporter
+        // （呈现/回调被吞，选了文件没反应）。
+        .alert("提示", isPresented: Binding(
+            get: { notice != nil || store.errorMessage != nil },
+            set: { if !$0 { notice = nil; store.errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(notice ?? store.errorMessage ?? "")
+        }
+        .alert("重命名", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("新名称", text: $renameText)
+            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("保存") {
+                if let target = renameTarget {
+                    store.rename(target, to: renameText)
+                }
+                renameTarget = nil
             }
         }
-        .onAppear { store.refresh() }
+        .overlay { progressOverlay }
+        .onChange(of: store.externalOpenItem) { item in
+            if let item {
+                path = [item]
+                store.externalOpenItem = nil
+            }
+        }
+        .onAppear {
+            store.refresh()
+            store.importInboxIfNeeded()
+        }
     }
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .navigationBarLeading) {
+        ToolbarItemGroup(placement: .navigationBarLeading) {
             NavigationLink {
                 LicensesView()
             } label: {
                 Image(systemName: "info.circle")
             }
             .accessibilityLabel("关于与开源许可")
+            NavigationLink {
+                ImportLogView()
+            } label: {
+                Image(systemName: "list.bullet.rectangle")
+            }
+            .accessibilityLabel("导入日志")
         }
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if selectionMode {
@@ -76,7 +98,7 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel("多选合并")
                 Button {
-                    showImporter = true
+                    presentImporter()
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -85,45 +107,9 @@ struct LibraryView: View {
         }
     }
 
-    private var importerHost: some View {
-        Color.clear
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: LibraryStore.importableContentTypes,
-                          allowsMultipleSelection: true) { result in
-                handleImport(result)
-            }
-    }
-
-    private var noticeHost: some View {
-        Color.clear
-            .alert("提示", isPresented: Binding(
-                get: { notice != nil || store.errorMessage != nil },
-                set: { if !$0 { notice = nil; store.errorMessage = nil } })) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text(notice ?? store.errorMessage ?? "")
-            }
-    }
-
-    private var renameHost: some View {
-        Color.clear
-            .alert("重命名", isPresented: Binding(
-                get: { renameTarget != nil },
-                set: { if !$0 { renameTarget = nil } })) {
-                TextField("新名称", text: $renameText)
-                Button("取消", role: .cancel) { renameTarget = nil }
-                Button("保存") {
-                    if let target = renameTarget {
-                        store.rename(target, to: renameText)
-                    }
-                    renameTarget = nil
-                }
-            }
-    }
-
     @ViewBuilder
     private var progressOverlay: some View {
-        if importing {
+        if store.isImporting {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("导入中…")
@@ -152,8 +138,12 @@ struct LibraryView: View {
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
-            Button("导入音频") { showImporter = true }
+            Button("导入音频") { presentImporter() }
                 .buttonStyle(.borderedProminent)
+            Button("生成测试音频") { store.makeTestAudio() }
+                .buttonStyle(.bordered)
+            Text("导入没反应时，点左上角日志图标截图。")
+                .font(.caption).foregroundColor(.secondary)
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -223,45 +213,22 @@ struct LibraryView: View {
         .listStyle(.insetGrouped)
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            notice = "导入失败：\(error.localizedDescription)"
-        case .success(let urls):
-            guard !urls.isEmpty else {
-                notice = "没有选中文件，未导入任何音频。"
-                return
-            }
-            importing = true
-            let folder = store.folder
-            Task {
-                var imported: [URL] = []
-                var failures: [String] = []
-                for url in urls {
-                    do {
-                        let destination = try await Task.detached(priority: .userInitiated) {
-                            try LibraryStore.copyImportedFile(from: url,
-                                                              toFolder: folder)
-                        }.value
-                        imported.append(destination)
-                    } catch {
-                        failures.append("「\(url.lastPathComponent)」\(error.localizedDescription)")
-                    }
-                }
-                await MainActor.run {
-                    importing = false
-                    store.refresh()
-                    if !failures.isEmpty {
-                        notice = "导入失败：\(failures.joined(separator: "；"))"
-                    } else if imported.count == 1,
-                              let item = store.items.first(where: { $0.url == imported[0] }) {
+    private func presentImporter() {
+        DocumentPickerPresenter.present(
+            onPick: { urls in
+                store.importFiles(urls, source: "文件选择器") { imported, failures in
+                    if failures.isEmpty, imported.count == 1,
+                       let item = imported.first {
                         path = [item]
-                    } else {
+                    } else if failures.isEmpty {
                         notice = "已导入 \(imported.count) 个文件"
                     }
                 }
-            }
-        }
+            },
+            onCancel: {},
+            onError: { message in
+                notice = "导入失败：\(message)"
+            })
     }
 
     private func mergeSelected() {
